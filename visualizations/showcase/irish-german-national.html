@@ -38,12 +38,32 @@
       width: 1200px;
       height: 650px;
     }
+    #chart-shell { position: relative; width: 1200px; }
+    #plot:focus-visible { outline: 2px solid #617384; outline-offset: -3px; }
+    #readout {
+      position: absolute; z-index: 4; top: 160px; width: 422px; pointer-events: none;
+      color: #1e293b; background: #fff; border: 1px solid #cdd6df; border-top: 5px solid;
+      border-radius: 9px; box-shadow: 0 6px 22px #18283a26; padding: 15px 18px 13px;
+      font: 15px/1.35 Arial, sans-serif; font-variant-numeric: tabular-nums;
+    }
+    #readout[hidden] { display: none; }
+    .gi-head { display:flex; justify-content:space-between; font-size:18px; }
+    .gi-share { color:#526274; margin: 4px 0 10px; }
+    #readout table { width:100%; border-collapse:collapse; }
+    #readout th, #readout td { text-align:right; padding:6px 0 6px 8px; white-space:nowrap; }
+    #readout th { font-size:13px; color:#526274; }
+    #readout td { border-top:1px solid #e3e8ee; }
+    #readout th:first-child, #readout td:first-child { text-align:left; font-weight:600; padding-left:0; }
+    .gi-note { padding:8px 0; }
   </style>
 </head>
 
 <body>
   <div id="status" aria-live="polite"></div>
-  <div id="plot"></div>
+  <div id="chart-shell">
+    <div id="plot" tabindex="0" aria-label="Top names by year. Left and right change years, up and down switch lists. Escape closes the detail."></div>
+    <div id="readout" role="status" aria-live="polite" hidden></div>
+  </div>
 
   <script type="module">
     import NameData from "../../assets/js/name-data-loader.js";
@@ -140,6 +160,87 @@
       );
     }
 
+    // Each compact field holds up to five [exact spelling, combined count] pairs.
+    // Compute both percentages from integers, including in the earliest years.
+    function addReadout(rows) {
+      const card = document.getElementById("readout");
+      const fmt = new Intl.NumberFormat("en-US");
+      const pct = (k, total, digits) => {
+        if (!total) return "—";
+        const p = 100 * k / total;
+        if (p === 0) return "0%";
+        if (p < 0.0001) return "<0.0001%";
+        return p.toFixed(Math.max(digits, p < 0.01 ? 4 : p < 0.1 ? 3 : 0)) + "%";
+      };
+      let index = rows.length - 1, side = 0;
+      const el = (tag, value, cls) => {
+        const node = document.createElement(tag);
+        if (value != null) node.textContent = value;
+        if (cls) node.className = cls;
+        return node;
+      };
+      function show(i, curve) {
+        if (!rows[i] || (curve !== 0 && curve !== 1)) return;
+        index = i;
+        side = curve;
+        const row = rows[i];
+        const key = (side ? RIGHT_FIELD : LEFT_FIELD).replace(/_share$/, "");
+        const count = Number(row[key + "_births"]);
+        const total = Number(row.total_births);
+        const label = side ? RIGHT_LABEL : LEFT_LABEL;
+        const accent = side ? RIGHT_COLOR : LEFT_COLOR;
+        const head = el("div", null, "gi-head");
+        head.append(el("strong", label), el("strong", row.year));
+        card.textContent = "";
+        card.append(head, el("div", fmt.format(count) + " births · " +
+          pct(count, total, 2) + " of recorded U.S. births", "gi-share"));
+        let pairs;
+        try { pairs = JSON.parse(row[key + "_top5"]); } catch { pairs = null; }
+        if (Array.isArray(pairs) && pairs.length) {
+          const table = el("table");
+          const tr = table.createTHead().insertRow();
+          ["Name", "Births", "% of U.S.", "% of list"].forEach(s => tr.append(el("th", s)));
+          const body = table.createTBody();
+          for (const [name, births] of pairs.slice(0, 5)) {
+            const line = body.insertRow();
+            [name, fmt.format(births), pct(births, total, 3), pct(births, count, 1)]
+              .forEach(s => line.append(el("td", s)));
+          }
+          card.append(table);
+        } else {
+          card.append(el("div", count ? "Name detail unavailable for this data version." :
+              "No recorded births on this list.", "gi-note"));
+        }
+        card.style.borderTopColor = accent;
+        card.style.left = i < rows.length / 2 ? "auto" : "98px";
+        card.style.right = i < rows.length / 2 ? "98px" : "auto";
+        card.hidden = false;
+      }
+      const hide = () => { card.hidden = true; };
+      plotEl.on("plotly_hover", ({points}) => {
+        const p = points[0];
+        if (p) show(p.pointNumber, p.curveNumber);
+      });
+      plotEl.on("plotly_unhover", hide);
+      plotEl.on("plotly_relayout", hide);
+      plotEl.addEventListener("pointerleave", hide);
+      plotEl.addEventListener("blur", hide);
+      plotEl.addEventListener("keydown", e => {
+        if (e.target !== plotEl) return;
+        switch (e.key) {
+          case "ArrowLeft": index = Math.max(0, index - 1); break;
+          case "ArrowRight": index = Math.min(rows.length - 1, index + 1); break;
+          case "ArrowUp": case "ArrowDown": side = 1 - side; break;
+          case "Home": index = 0; break;
+          case "End": index = rows.length - 1; break;
+          case "Escape": hide(); return;
+          default: return;
+        }
+        e.preventDefault();
+        show(index, side);
+      });
+    }
+
     function buildFigure(records) {
       const rows = [...records].sort(
         (a, b) => Number(a.year) - Number(b.year)
@@ -193,7 +294,7 @@
           },
           name: LEFT_LABEL,
           yaxis: "y",
-          hoverinfo: "skip",
+          hoverinfo: "none",
           showlegend: false
         },
         {
@@ -207,7 +308,7 @@
           },
           name: RIGHT_LABEL,
           yaxis: "y2",
-          hoverinfo: "skip",
+          hoverinfo: "none",
           showlegend: false
         }
       ];
@@ -276,7 +377,8 @@
           size: 14
         },
 
-        hovermode: false,
+        hovermode: "closest",
+        hoverdistance: 30,
         showlegend: false,
 
         annotations,
@@ -329,12 +431,13 @@
       };
 
       return {
+        rows,
         traces,
         layout
       };
     }
 
-    try {
+    async function initialize() {
       setStatus("Loading…");
 
       const table =
@@ -370,16 +473,19 @@
         }
       );
 
-      setStatus("");
+      addReadout(figure.rows);
+      setStatus("Hover over a line for the top five names. Focus the chart and use ← → for year and ↑ ↓ for list.");
 
-    } catch (error) {
+    }
+
+    initialize().catch(error => {
       console.error(error);
 
       setStatus(
         error?.message || String(error),
         true
       );
-    }
+    });
   </script>
   <script src="/namedata/assets/js/site-session-tracker.js?v=20260904-1" defer></script>
 </body>
